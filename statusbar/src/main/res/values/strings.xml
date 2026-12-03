@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">状态栏助手</string>
+    <string name="xposed_description">HyperChanger 状态栏助手：独立的状态栏 Hook 模块</string>
+</resources>

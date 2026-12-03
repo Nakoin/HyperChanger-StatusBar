@@ -1,0 +1,120 @@
+name: Build StatusBar Module
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'statusbar/**'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/build-statusbar.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: statusbar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # setup-android 会执行 `sdkmanager tools`，在新建 cmdline-tools 上没有该包，
+      # 因此这里直接拉 commandlinetools 并自装所需的 platform / build-tools。
+      - name: Install Android SDK
+        run: |
+          SDK="$HOME/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -sSLo /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$SDK/cmdline-tools"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', '**/*.gradle.kts') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Build debug APK
+        run: ./gradlew :statusbar:assembleDebug --no-daemon --stacktrace
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: statusbar-debug
+          path: statusbar/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+  # 可选：配置了签名 secrets 时额外出一个可长期安装的 release 包
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install Android SDK
+        run: |
+          SDK="$HOME/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -sSLo /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$SDK/cmdline-tools"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+      - name: Install SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: Build release APK
+        env:
+          STATUS_BAR_KEYSTORE_BASE64: ${{ secrets.STATUS_BAR_KEYSTORE_BASE64 }}
+          STATUS_BAR_KEYSTORE_PASSWORD: ${{ secrets.STATUS_BAR_KEYSTORE_PASSWORD }}
+          STATUS_BAR_KEY_ALIAS: ${{ secrets.STATUS_BAR_KEY_ALIAS }}
+          STATUS_BAR_KEY_PASSWORD: ${{ secrets.STATUS_BAR_KEY_PASSWORD }}
+        run: |
+          if [ -n "$STATUS_BAR_KEYSTORE_BASE64" ]; then
+            echo "$STATUS_BAR_KEYSTORE_BASE64" | base64 -d > statusbar/keystore.jks
+          fi
+          ./gradlew :statusbar:assembleRelease --no-daemon --stacktrace
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: statusbar-release
+          path: statusbar/build/outputs/apk/release/*.apk
+          if-no-files-found: error
